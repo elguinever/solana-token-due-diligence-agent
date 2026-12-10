@@ -17,7 +17,7 @@ labelled as ours — they are not CoinGecko fields.
 
 ## Demo video
 
-[Watch the demo (1:44)](https://youtu.be/QIkWAhsDr8c) — CLI memo for
+[Watch the demo (1:44)](https://youtu.be/U-1uZ_91FCU) — CLI memo for
 BONK, the web UI, a second token (TWO, verdict WATCH), and how the
 CoinGecko API and Solana are used.
 
