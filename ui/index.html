@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solana Token Due-Diligence Agent — CoinGecko Long Tail</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0;
+         background: #f6f8f7; color: #17251f; line-height: 1.5; }
+  header { background: #0f2a1e; color: #eafff3; padding: 28px 20px 22px; }
+  header h1 { margin: 0 0 6px; font-size: 26px; }
+  header p { margin: 0; opacity: .85; max-width: 720px; }
+  main { max-width: 860px; margin: 0 auto; padding: 20px 16px 60px; }
+  .card { background: #fff; border: 1px solid #dfe7e2; border-radius: 12px;
+          padding: 18px 20px; margin-bottom: 16px; }
+  form { display: flex; gap: 8px; flex-wrap: wrap; }
+  input[type=text] { flex: 1 1 320px; padding: 10px 12px; font-size: 16px;
+                    border: 1px solid #b9c8bf; border-radius: 8px; }
+  button { padding: 10px 18px; font-size: 16px; border: 0; border-radius: 8px;
+           background: #0f2a1e; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: wait; }
+  .examples { margin-top: 10px; font-size: 14px; color: #51655a; }
+  .examples button { background: #e7efe9; color: #0f2a1e; font-size: 13px;
+                     padding: 4px 10px; margin: 2px; }
+  .verdict { font-size: 22px; font-weight: 700; }
+  .verdict.WATCH { color: #146c2e; }
+  .verdict.AVOID { color: #b3261e; }
+  .verdict.RESEARCH { color: #8a6d00; }
+  .scores { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 10px; margin-top: 12px; }
+  .score { background: #f0f5f1; border-radius: 8px; padding: 10px 12px; }
+  .score b { font-size: 22px; display: block; }
+  .score span { font-size: 13px; color: #51655a; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #e7efe9; }
+  th { color: #51655a; font-weight: 600; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .neg { color: #b3261e; } .pos { color: #146c2e; }
+  .src { font-size: 12px; color: #6b7d71; }
+  .src a { color: #2e6b4f; }
+  h2 { font-size: 18px; margin: 0 0 8px; }
+  h3 { font-size: 15px; margin: 14px 0 6px; }
+  ul { margin: 6px 0; padding-left: 20px; }
+  #status { color: #51655a; }
+  .error { color: #b3261e; }
+  footer { font-size: 12px; color: #6b7d71; }
+  .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px;
+          word-break: break-all; }
+  svg text { font-family: system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Solana Token Due-Diligence Agent</h1>
+  <p>Give it a Solana token mint (or ticker). It fetches live CoinGecko data,
+     checks the mint on Solana, and writes a short due-diligence memo with its
+     own scores and a verdict. Every number traces to an API response.</p>
+</header>
+<main>
+  <div class="card">
+    <form id="form">
+      <input type="text" id="query" placeholder="Mint address or ticker, e.g. BONK"
+             autocomplete="off" spellcheck="false">
+      <button id="go" type="submit">Analyze</button>
+    </form>
+    <div class="examples">Try:
+      <button type="button" data-q="So11111111111111111111111111111111111111112">Wrapped SOL</button>
+      <button type="button" data-q="BONK">BONK</button>
+      <button type="button" data-q="DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263">BONK mint</button>
+    </div>
+    <p id="status"></p>
+  </div>
+  <div id="result"></div>
+  <footer class="card">
+    Data by <a href="https://www.coingecko.com/">CoinGecko</a> (CoinGecko API &amp;
+    GeckoTerminal). Scores and verdict are computed by this agent and are not
+    CoinGecko fields. This is research, not investment advice.
+  </footer>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
+  (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmtUSD = (v) => {
+  if (v == null) return "n/a";
+  if (v >= 1e9) return "$" + (v / 1e9).toFixed(2) + "B";
+  if (v >= 1e6) return "$" + (v / 1e6).toFixed(2) + "M";
+  if (v >= 1e3) return "$" + (v / 1e3).toFixed(1) + "K";
+  if (v >= 1) return "$" + v.toFixed(2);
+  return "$" + v.toFixed(6);
+};
+const fmtPrice = (v) => {
+  if (v == null) return "n/a";
+  if (v >= 1000) return "$" + v.toFixed(2);
+  if (v >= 1) return "$" + v.toFixed(4);
+  return "$" + v.toFixed(8);
+};
+const fmtPct = (v) => v == null ? "n/a" : (v >= 0 ? "+" : "") + v.toFixed(2) + "%";
+const pctCls = (v) => v == null ? "" : (v >= 0 ? "pos" : "neg");
+const fmtNum = (v) => {
+  if (v == null) return "n/a";
+  if (v >= 1e9) return (v / 1e9).toFixed(2) + "B";
+  if (v >= 1e6) return (v / 1e6).toFixed(2) + "M";
+  if (v >= 1e3) return (v / 1e3).toFixed(1) + "K";
+  return v.toLocaleString();
+};
+
+function chartSVG(points) {
+  if (!points || points.length < 2) return "<p>No price history available.</p>";
+  const W = 780, H = 200, P = 8, PT = 20;
+  const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs);
+  const y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const X = (t) => P + (t - x0) / (x1 - x0 || 1) * (W - 2 * P);
+  const Y = (v) => H - P - (v - y0) / (y1 - y0 || 1) * (H - PT - P);
+  const line = points.map(p => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(" ");
+  const up = ys[ys.length - 1] >= ys[0];
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img"
+    aria-label="7-day price chart"><polyline points="${line}" fill="none"
+    stroke="${up ? "#146c2e" : "#b3261e"}" stroke-width="2"/>
+    <text x="${P}" y="14" font-size="11" fill="#51655a">${fmtPrice(y1)}</text>
+    <text x="${P}" y="${H - 4}" font-size="11" fill="#51655a">${fmtPrice(y0)}</text>
+    </svg>`;
+}
+
+function sectionLink(memo, section) {
+  const coin = memo.coin_id;
+  const links = {
+    price: coin ? `https://www.coingecko.com/en/coins/${esc(coin)}` : null,
+    liquidity: `https://www.geckoterminal.com/solana/tokens/${esc(memo.mint)}`,
+    holders: `https://solscan.io/token/${esc(memo.mint)}`,
+    authorities: `https://solscan.io/token/${esc(memo.mint)}`,
+  };
+  return links[section] ? ` <a href="${links[section]}" target="_blank" rel="noopener">↗ source</a>` : "";
+}
+
+function render(memo) {
+  const s = memo.sections, p = s.price, l = s.liquidity, h = s.holders,
+        a = s.authorities, hist = s.history, comp = s.comparables;
+  const vcls = memo.verdict === "WATCH" ? "WATCH" : memo.verdict === "AVOID" ? "AVOID" : "RESEARCH";
+  const coinLink = memo.coin_id
+    ? `<a href="https://www.coingecko.com/en/coins/${esc(memo.coin_id)}" target="_blank" rel="noopener">CoinGecko</a>` : "";
+  let html = `<div class="card">
+    <h2>${esc(memo.name || "Unknown token")} (${esc(memo.symbol || "")})</h2>
+    <p class="mono">${esc(memo.mint)}</p>
+    <p>Verdict: <span class="verdict ${vcls}">${esc(memo.verdict)}</span>
+       <span class="src">mode: ${esc(memo.key_mode)} · ${esc(memo.generated_at)}</span></p>
+    <ul>${memo.verdict_reasons.map(r => `<li>${esc(r)}</li>`).join("")}</ul>
+    <div class="scores">
+      ${[["Liquidity", memo.scores.liquidity], ["Holder spread", memo.scores.holder],
+         ["Authority safety", memo.scores.authority], ["Momentum", memo.scores.momentum]]
+        .map(([label, v]) => `<div class="score"><b>${v == null ? "n/a" : esc(v)}</b><span>${label} / 100 — our own score</span></div>`).join("")}
+    </div></div>`;
+
+  html += `<div class="card"><h2>Price &amp; momentum <span class="src">${esc(p.source)}${sectionLink(memo, "price")}</span></h2>
+    <table><tr><th>Price</th><td class="num"><b>${fmtPrice(p.price_usd)}</b></td></tr>
+    <tr><th>24h change</th><td class="num ${pctCls(p.change_24h_pct)}">${fmtPct(p.change_24h_pct)}</td></tr>
+    <tr><th>7d change</th><td class="num ${pctCls(p.change_7d_pct)}">${fmtPct(p.change_7d_pct)}</td></tr>
+    <tr><th>24h volume</th><td class="num">${fmtUSD(p.volume_24h_usd)}</td></tr>
+    <tr><th>Market cap</th><td class="num">${fmtUSD(p.market_cap_usd)}</td></tr>
+    <tr><th>FDV</th><td class="num">${fmtUSD(p.fdv_usd)}</td></tr>
+    <tr><th>All-time high / low</th><td class="num">${fmtPrice(p.ath_usd)} / ${fmtPrice(p.atl_usd)}</td></tr>
+    ${p.market_cap_rank ? `<tr><th>CoinGecko rank</th><td class="num">#${esc(Number(p.market_cap_rank))}</td></tr>` : ""}
+    </table></div>`;
+
+  html += `<div class="card"><h2>Liquidity &amp; top pools <span class="src">${esc(l.source)}${sectionLink(memo, "liquidity")}</span></h2>
+    <p>Total reserve across top pools: <b>${fmtUSD(l.total_reserve_usd)}</b></p>`;
+  if (l.pools && l.pools.length) {
+    html += `<table><tr><th>Pool</th><th class="num">Reserve</th><th class="num">24h volume</th><th class="num">24h change</th></tr>
+      ${l.pools.map(pool => `<tr><td><a href="https://www.geckoterminal.com/solana/pools/${esc(pool.address)}" target="_blank" rel="noopener">${esc(pool.name)}</a></td>
+        <td class="num">${fmtUSD(pool.reserve_usd)}</td><td class="num">${fmtUSD(pool.volume_24h_usd)}</td>
+        <td class="num ${pctCls(pool.change_24h_pct)}">${fmtPct(pool.change_24h_pct)}</td></tr>`).join("")}</table>`;
+  } else html += "<p>No pool data available.</p>";
+  html += `</div>`;
+
+  html += `<div class="card"><h2>Holder concentration <span class="src">${esc(h.source)}${sectionLink(memo, "holders")}</span></h2>`;
+  if (h.holder_count) html += `<p>Holders: <b>${fmtNum(h.holder_count)}</b></p>`;
+  if (h.top10_share != null) {
+    html += `<p>Top 10 holders own <b>${(h.top10_share * 100).toFixed(1)}%</b> of supply.</p>`;
+    if (h.largest && h.largest.length) {
+      html += `<table><tr><th>Address</th><th class="num">Share</th></tr>
+        ${h.largest.slice(0, 5).map(r => `<tr><td class="mono">${esc((r.address || "?").slice(0, 8))}…</td>
+          <td class="num">${(r.share * 100).toFixed(2)}%</td></tr>`).join("")}</table>`;
+    }
+  } else html += "<p>Holder concentration could not be verified from the available sources.</p>";
+  html += `<p>Total supply: ${fmtNum(h.total_supply)}</p></div>`;
+
+  html += `<div class="card"><h2>Authorities &amp; safety <span class="src">${esc(a.source)}${sectionLink(memo, "authorities")}</span></h2><table>`;
+  const authState = (value, known) => {
+    if (!known) return "unknown — could not verify from the available sources";
+    if (value) return typeof value === "string"
+      ? `<b class="neg">LIVE</b> <span class="mono">${esc(value)}</span>`
+      : `<b class="neg">LIVE</b> (address not reported)`;
+    return "renounced (None)";
+  };
+  const mintKnown = a.mint_known ?? a.verified, freezeKnown = a.freeze_known ?? a.verified;
+  html += `<tr><th>Mint authority</th><td>${authState(a.mint_authority, mintKnown)}</td></tr>
+    <tr><th>Freeze authority</th><td>${authState(a.freeze_authority, freezeKnown)}</td></tr>`;
+  if (a.is_honeypot === true) html += `<tr><th>Honeypot flag</th><td><b class="neg">YES — honeypot</b></td></tr>`;
+  else if (a.is_honeypot === false) html += `<tr><th>Honeypot flag</th><td>no</td></tr>`;
+  else html += `<tr><th>Honeypot flag</th><td>unknown</td></tr>`;
+  if (a.developer_holding_pct != null) html += `<tr><th>Developer holding</th><td>${esc(Number(a.developer_holding_pct))}% of supply</td></tr>`;
+  const gtScore = Number(a.gt_score);
+  html += `<tr><th>CoinGecko GT Score</th><td>${a.gt_score != null && Number.isFinite(gtScore) ? gtScore.toFixed(1) : "n/a (needs API key)"}</td></tr></table></div>`;
+
+  html += `<div class="card"><h2>Price history — 7 days <span class="src">${esc(hist.source)}</span></h2>
+    ${chartSVG(hist.chart_7d)}`;
+  if (hist.ohlcv_7d && hist.ohlcv_7d.length) {
+    html += `<h3>Top pool (${esc(hist.pool)}) daily candles</h3>
+      <table><tr><th>Day (UTC)</th><th class="num">Open</th><th class="num">High</th><th class="num">Low</th><th class="num">Close</th><th class="num">Volume</th></tr>
+      ${hist.ohlcv_7d.map(c => `<tr><td>${new Date(c.ts * 1000).toISOString().slice(0, 10)}</td>
+        <td class="num">${fmtPrice(c.open)}</td><td class="num">${fmtPrice(c.high)}</td>
+        <td class="num">${fmtPrice(c.low)}</td><td class="num">${fmtPrice(c.close)}</td>
+        <td class="num">${fmtUSD(c.volume_usd)}</td></tr>`).join("")}</table>`;
+  }
+  html += `</div>`;
+
+  html += `<div class="card"><h2>Same-category comparables <span class="src">${esc(comp.source)}</span></h2>`;
+  if (comp.coins && comp.coins.length) {
+    html += `<p>Category: <b>${esc(comp.category)}</b></p>
+      <table><tr><th>Token</th><th class="num">Price</th><th class="num">Market cap</th><th class="num">24h change</th></tr>
+      ${comp.coins.map(c => `<tr><td>${esc(c.name)} (${esc(c.symbol)})</td><td class="num">${fmtPrice(c.price_usd)}</td>
+        <td class="num">${fmtUSD(c.market_cap_usd)}</td><td class="num ${pctCls(c.change_24h_pct)}">${fmtPct(c.change_24h_pct)}</td></tr>`).join("")}</table>`;
+  } else html += "<p>No comparables available.</p>";
+  html += `</div>`;
+
+  html += `<div class="card"><h2>Data sources</h2><ul class="src">
+    ${memo.sources.map(s => `<li>[${esc(s.section)}] ${esc(s.endpoint)} — ${esc(s.status)}${s.note ? ` (${esc(s.note)})` : ""}</li>`).join("")}</ul>
+    ${memo.unavailable && memo.unavailable.length ? `<p class="src">Unavailable / degraded:</p><ul class="src">${memo.unavailable.map(u => `<li>${esc(u)}</li>`).join("")}</ul>` : ""}
+    <p class="src">Data by CoinGecko. Scores and verdict are computed by this agent and are not CoinGecko fields. This memo is research, not investment advice.</p></div>`;
+  return html;
+}
+
+async function analyze(query) {
+  const status = $("#status"), result = $("#result"), go = $("#go");
+  status.textContent = "Fetching live data — this can take 20–60 seconds on the free tier…";
+  status.className = "";
+  go.disabled = true;
+  result.innerHTML = "";
+  try {
+    const res = await fetch("/api/memo?query=" + encodeURIComponent(query));
+    // Read text first and check the status before parsing: a non-JSON
+    // error body would otherwise surface as a JSON parse error.
+    const text = await res.text();
+    if (!res.ok) {
+      let msg = "HTTP " + res.status;
+      try { msg = JSON.parse(text).error || msg; } catch { /* keep status */ }
+      throw new Error(msg);
+    }
+    const data = JSON.parse(text);
+    result.innerHTML = render(data);
+    status.textContent = `Done — ${data.name || data.query} · verdict ${data.verdict} · ${data.key_mode} mode.`;
+  } catch (e) {
+    status.textContent = "Error: " + e.message;
+    status.className = "error";
+  } finally {
+    go.disabled = false;
+    window.__shotReady = true;
+  }
+}
+
+$("#form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const q = $("#query").value.trim();
+  if (q) analyze(q);
+});
+document.querySelectorAll(".examples button").forEach((b) => {
+  b.addEventListener("click", () => {
+    $("#query").value = b.dataset.q;
+    analyze(b.dataset.q);
+  });
+});
+const params = new URLSearchParams(location.search);
+const preset = params.get("mint") || params.get("query");
+if (preset) {
+  $("#query").value = preset;
+  analyze(preset);
+} else {
+  window.__shotReady = true;
+}
+</script>
+</body>
+</html>
